@@ -17,14 +17,15 @@
 #   CPU_FLAGS="-O3 -march=x86-64-v3"
 #                                   compiler flags of the Star libraries and Solstice
 #                                   (no -march=native, no AVX-512: one image for both machines)
-#   USE_LTO=0                       1 adds -flto=auto (measured: no gain, see README-avx2.md)
+#   USE_LTO=0                       1 adds -flto=auto (measured: no gain, so off; README-avx2.md)
 #
 # Running, with OpenMP pinned to one thread per physical core:
 #   docker run --rm -v "$PWD:/work" -w /work \
 #       -e OMP_PLACES=cores -e OMP_PROC_BIND=spread \
 #       solstice-noble-avx2 solstice -t 10 -D 0,75 -n 1000000 -R receiver.yaml plant.yaml
-# On a two-socket host, NUMA interleaving:
-#   docker run ... solstice-noble-avx2 numactl --interleave=all solstice -t 12 ...
+# On a two-socket host, NUMA interleaving (set_mempolicy needs CAP_SYS_NICE
+# under Docker's default seccomp profile):
+#   docker run --cap-add SYS_NICE ... solstice-noble-avx2 numactl --interleave=all solstice -t 24 ...
 #
 # The entry point refuses to start when /proc/cpuinfo lacks avx2 or fma (e.g. a
 # Proxmox VM with the default x86-64-v2-AES CPU type) instead of crashing on an
