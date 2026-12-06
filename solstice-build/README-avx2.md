@@ -1,99 +1,100 @@
-# Solstice pour CPU x86-64-v3 (AVX2 + FMA) : `Dockerfile-noble-avx2`
+# Solstice for x86-64-v3 CPUs (AVX2 + FMA): `Dockerfile-noble-avx2`
 
-Cette image construit le même Solstice que `Dockerfile-noble` : Ubuntu 24.04,
-commits épinglés, forks jdpipe, LibYAML statique dans `/opt/solstice-yaml`,
-mêmes suites de tests et même structure d'archive. Deux choses changent :
+This image builds the same Solstice as `Dockerfile-noble`: Ubuntu 24.04,
+pinned commits, jdpipe forks, static LibYAML in `/opt/solstice-yaml`, the same
+test suites and the same archive layout. Two things change:
 
-1. **Embree 4.4.0 et oneTBB 2022.2.0-rc1 sont compilés depuis les sources**
-   (`EMBREE_BINDIST=0`) avec `EMBREE_MAX_ISA=AVX2`. L'image ne télécharge plus
-   l'Embree précompilé de Méso-Star, dont le niveau d'ISA n'est pas garanti.
-2. **Les bibliothèques Star et Solstice sont compilées avec
-   `-O3 -march=x86-64-v3`**. x86-64-v3 est le niveau Haswell : il comprend
-   AVX2, FMA, BMI1/2, F16C, MOVBE et LZCNT, et le i9-10900K le prend aussi en
-   charge. La même image tourne sur les deux machines. Elle n'utilise ni
-   AVX-512 ni `-march=native`.
+1. **Embree 4.4.0 and oneTBB 2022.2.0-rc1 are compiled from source**
+   (`EMBREE_BINDIST=0`) with `EMBREE_MAX_ISA=AVX2`. The image no longer
+   downloads Meso-Star's precompiled Embree, whose ISA level is not guaranteed.
+2. **The Star libraries and Solstice are compiled with
+   `-O3 -march=x86-64-v3`**. x86-64-v3 is the Haswell level: AVX2, FMA,
+   BMI1/2, F16C, MOVBE and LZCNT, which the i9-10900K supports as well. The
+   same image runs on both machines. It uses neither AVX-512 nor
+   `-march=native`.
 
-Machines visées : Intel i9-10900K (Comet Lake, 10 c / 20 t, Debian 13, bare
-metal) et 2× Xeon E5-2620 v3 (Haswell-EP, 2 × 6 c / 12 t, 2 nœuds NUMA, VM ou
-LXC sous Proxmox VE 9).
+Target machines: Intel i9-10900K (Comet Lake, 10 c / 20 t, Debian 13, bare
+metal) and 2× Xeon E5-2620 v3 (Haswell-EP, 2 × 6 c / 12 t, 2 NUMA nodes, VM or
+LXC under Proxmox VE 9).
 
-## Construction et lancement
+## Build and run
 
 ```sh
-# Depuis la racine du dépôt
+# From the repository root
 docker build --platform linux/amd64 -t solstice-noble-avx2 \
     -f solstice-build/Dockerfile-noble-avx2 solstice-build
 
 docker run --rm solstice-noble-avx2 solstice --version
-docker run --rm solstice-noble-avx2 embree-info | grep -A1 Targets   # ISA Embree choisie
+docker run --rm solstice-noble-avx2 embree-info | grep -A1 Targets   # Embree ISA selected
 docker run --rm -e SOLSTICE_SKIP_CPU_CHECK=1 -v "$PWD:/host" \
     solstice-noble-avx2 sh -c 'cp solstice-*.tar.gz /host/'          # solstice-0.11-x86_64-noble-avx2.tar.gz
 ```
 
-| ARG | Défaut | Rôle |
+| ARG | Default | Purpose |
 |---|---|---|
-| `JOBS` | `4` | parallélisme de `make` |
-| `EMBREE_ISA` | `AVX2` | `EMBREE_MAX_ISA` d'Embree. Valeurs acceptées par Embree 4.4.0 : `SSE2`, `SSE4.2`, `AVX`, `AVX2`, `AVX512` (vérifiées dans son `CMakeLists.txt` ; `AVX512SKX` reste un alias, `NONE` et `DEFAULT` existent aussi). Embree compile aussi toutes les ISA inférieures et choisit la meilleure à l'exécution. |
-| `CPU_FLAGS` | `-O3 -march=x86-64-v3` | options de compilation des bibliothèques Star, de Solstice et de leurs tests |
-| `USE_LTO` | `0` | `1` ajoute `-flto=auto -ffat-lto-objects` (aucun gain mesuré, voir plus bas) |
+| `JOBS` | `4` | `make` parallelism |
+| `EMBREE_ISA` | `AVX2` | Embree's `EMBREE_MAX_ISA`. Values accepted by Embree 4.4.0: `SSE2`, `SSE4.2`, `AVX`, `AVX2`, `AVX512` (checked in its `CMakeLists.txt`; `AVX512SKX` remains an alias, `NONE` and `DEFAULT` also exist). Embree also builds every lower ISA and picks the best one at run time. |
+| `CPU_FLAGS` | `-O3 -march=x86-64-v3` | compiler flags of the Star libraries, Solstice and their tests |
+| `USE_LTO` | `0` | `1` adds `-flto=auto -ffat-lto-objects` (no measured gain, see below) |
 
-L'archive garde la structure `solstice-<ver>-<arch>-noble-avx2/usr/local/...`,
-compatible avec l'installateur existant (`--strip-components=3`).
+The archive keeps the `solstice-<ver>-<arch>-noble-avx2/usr/local/...` layout,
+compatible with the existing installer (`--strip-components=3`).
 
-### Vérification du CPU au démarrage
+### CPU check at start-up
 
-Le point d'entrée (`avx2-entrypoint.sh`) lit `/proc/cpuinfo`. S'il manque
-`avx2`, `fma`, `bmi1`, `bmi2`, `f16c`, `movbe` ou `abm`, il refuse de lancer
-la commande, renvoie le code 132 et affiche un message au lieu de laisser
-Solstice planter sur une instruction illégale :
+The entry point (`avx2-entrypoint.sh`) reads `/proc/cpuinfo`. If `avx2`,
+`fma`, `bmi1`, `bmi2`, `f16c`, `movbe` or `abm` is missing, it refuses to run
+the command, exits with code 132 and prints a message instead of letting
+Solstice crash on an illegal instruction:
 
 ```text
 solstice-noble-avx2: this CPU lacks avx2 fma.
   ...
-  AVX2 absent : type de CPU Proxmox ? In a Proxmox VE guest, set the VM's CPU
-  type to "host" (or at least "x86-64-v3"); the default x86-64-v2-AES hides AVX2.
+  AVX2 missing: check the Proxmox CPU type. In a Proxmox VE guest, set the
+  VM's CPU type to "host" (or at least "x86-64-v3"); the default
+  x86-64-v2-AES hides AVX2.
 ```
 
-`SOLSTICE_SKIP_CPU_CHECK=1` désactive la vérification, par exemple pour copier
-l'archive depuis une vieille machine.
+`SOLSTICE_SKIP_CPU_CHECK=1` disables the check, for instance to copy the
+archive out of the image on an older machine.
 
-### Exemple avec les variables OpenMP
+### Example with OpenMP variables
 
 ```sh
 docker run --rm -v "$PWD:/work" -w /work \
     -e OMP_PLACES=cores -e OMP_PROC_BIND=spread \
     solstice-noble-avx2 solstice -t 10 -D 0,75 -n 1000000 -R receiver.yaml plant.yaml
 
-# bi-Xeon : entrelacement NUMA. set_mempolicy() exige CAP_SYS_NICE avec le
-# profil seccomp par défaut de Docker (sinon « Operation not permitted »).
+# Dual Xeon: NUMA interleaving. set_mempolicy() needs CAP_SYS_NICE under
+# Docker's default seccomp profile (otherwise "Operation not permitted").
 docker run --rm --cap-add SYS_NICE -v "$PWD:/work" -w /work \
     solstice-noble-avx2 numactl --interleave=all solstice -t 24 ...
 ```
 
-## Patchs appliqués et justification
+## Patches applied and why
 
-`Dockerfile-noble` et `configure-forks.sh` ne sont pas modifiés.
-`configure-forks.sh` est appliqué tel quel, puis :
+`Dockerfile-noble` and `configure-forks.sh` are unchanged.
+`configure-forks.sh` is applied as is, then:
 
-| # | Fichier | Patch | Pourquoi |
+| # | File | Patch | Why |
 |---|---|---|---|
-| 1 | `configure-avx2.sh` → `config.mk` de Star-Build | `EMBREE_BINDIST = 1` → `0` | Compile Embree 4.4.0 et oneTBB 2022.2.0-rc1 depuis les sources (recettes `src/sci-libs/embree_4.4.0.sh`, `embree4.mk.in`, `src/sys-libs/tbb.mk.in`) au lieu de télécharger `embree_4.4.0_gnu_linux64.tgz`. |
-| 2 | `configure-avx2.sh` → `src/sci-libs/embree4.mk.in` | `-DEMBREE_MAX_ISA=AVX` → `-DEMBREE_MAX_ISA=${EMBREE_ISA}` | Star-Build plafonne Embree à AVX. Avec AVX2, les kernels SSE2, SSE4.2, AVX et AVX2 sont compilés, avec répartition à l'exécution. |
-| 3 | `star-make.sh` (pas de patch de fichier) | `CFLAGS_RELEASE`, `CXXFLAGS_RELEASE` et `LDFLAGS_RELEASE` passés sur la ligne de commande de `make` | Les 13 projets Star de la chaîne (rsys, star-3d, star-3dut, star-sp, star-stl, polygon, star-cpr, star-sf, star-cem, ssol, sanim, solstice-pp, solstice) définissent tous `CFLAGS_RELEASE = -O2 -DNDEBUG $(CFLAGS_COMMON)`. Patcher leurs `config.mk` ne tiendrait pas : Star-Build refait `git reset --hard` à chaque `fetch_<lib>`. Une variable donnée en ligne de commande passe à tous les sous-`make` par `MAKEFLAGS` et prend le pas sur `config.mk`. `$(CFLAGS_COMMON)` reste non développée et se résout dans chaque projet : avertissements et durcissement (`-fstack-protector-strong`, `-fcf-protection`, …) sont conservés. `BUILD_TYPE=RELEASE` est inchangé. |
-| 4 | `star-make.sh` | `-frecord-gcc-switches` | Enregistre les options de chaque unité dans `.GCC.command.line`. Cette section survit au `-s` des `LDFLAGS_RELEASE`. |
-| 5 | Dockerfile, étape de tests | `taskset -c <2 CPU>` sur les tests ssol et solstice | Voir « Test sensible au nombre de CPU » ci-dessous. Aucun test n'est retiré ni désactivé. |
+| 1 | `configure-avx2.sh` → Star-Build's `config.mk` | `EMBREE_BINDIST = 1` → `0` | Compiles Embree 4.4.0 and oneTBB 2022.2.0-rc1 from source (recipes `src/sci-libs/embree_4.4.0.sh`, `embree4.mk.in`, `src/sys-libs/tbb.mk.in`) instead of downloading `embree_4.4.0_gnu_linux64.tgz`. |
+| 2 | `configure-avx2.sh` → `src/sci-libs/embree4.mk.in` | `-DEMBREE_MAX_ISA=AVX` → `-DEMBREE_MAX_ISA=${EMBREE_ISA}` | Star-Build caps Embree at AVX. With AVX2, the SSE2, SSE4.2, AVX and AVX2 kernels are compiled, with run-time dispatch. |
+| 3 | `star-make.sh` (no file patched) | `CFLAGS_RELEASE`, `CXXFLAGS_RELEASE` and `LDFLAGS_RELEASE` given on the `make` command line | The 13 Star projects of the chain (rsys, star-3d, star-3dut, star-sp, star-stl, polygon, star-cpr, star-sf, star-cem, ssol, sanim, solstice-pp, solstice) all define `CFLAGS_RELEASE = -O2 -DNDEBUG $(CFLAGS_COMMON)`. Patching their `config.mk` would not last: Star-Build runs `git reset --hard` in every `fetch_<lib>`. A variable given on the command line reaches every sub-`make` through `MAKEFLAGS` and overrides `config.mk`. `$(CFLAGS_COMMON)` stays unexpanded and resolves in each project, so warnings and hardening (`-fstack-protector-strong`, `-fcf-protection`, …) are kept. `BUILD_TYPE=RELEASE` is unchanged. |
+| 4 | `star-make.sh` | `-frecord-gcc-switches` | Records the options of each compilation unit in `.GCC.command.line`. The section survives the `-s` of `LDFLAGS_RELEASE`. |
+| 5 | Dockerfile, test step | `taskset -c <2 CPUs>` on the ssol and Solstice tests | See "CPU-count-sensitive test" below. No test is removed or disabled. |
 
-Chaque `sed` de `configure-avx2.sh` vérifie d'abord que sa cible apparaît
-**exactement une fois** (`grep -c`), puis vérifie la valeur obtenue. Une
-valeur d'`EMBREE_ISA` hors liste arrête aussi le build.
+Every `sed` in `configure-avx2.sh` first checks that its target occurs
+**exactly once** (`grep -c`), then checks the resulting value. An
+`EMBREE_ISA` value outside the list also stops the build.
 
-### Preuves dans le build
+### Proofs in the build
 
-- **Options appliquées** : `verify-flags.sh /usr/local` lit `.GCC.command.line`
-  de chaque `.so` et exécutable installé. Embree, oneTBB et Clipper2 sont
-  exclus : ce sont des projets CMake avec leurs propres options. Le build
-  échoue si une unité de compilation ne porte pas toutes les options de
-  `CPU_FLAGS`, ou si une bibliothèque du chemin chaud manque. Extrait :
+- **Flags applied**: `verify-flags.sh /usr/local` reads `.GCC.command.line`
+  of every installed `.so` and executable. Embree, oneTBB and Clipper2 are
+  excluded: they are CMake projects with their own flags. The build fails if
+  a compilation unit lacks any of the `CPU_FLAGS`, or if a hot-path library
+  is missing. Excerpt:
 
   ```text
   verify-flags: libs3d.so                  1 distinct command lines, all with: -O3 -march=x86-64-v3
@@ -104,276 +105,269 @@ valeur d'`EMBREE_ISA` hors liste arrête aussi le build.
     [     0]  GNU C99 13.3.0 -march=x86-64-v3 -O3 -std=c99 -fvisibility=hidden -fstrict-aliasing -fcf-protection=full -fstack-protector-strong -fPIC -fasynchronous-unwind-tables -fstack-protector-strong -fstack-clash-protection
   ```
 
-  Avec `USE_LTO=1`, le script exige aussi une unité `GNU GIMPLE`
-  (code généré à l'édition de liens).
-- **Embree** : `EMBREE_MAX_ISA:STRING=AVX2` dans `CMakeCache.txt`, présence de
-  `libembree_avx2.a`, et `embree-info` affiche
+  With `USE_LTO=1`, the script also requires a `GNU GIMPLE` unit (code
+  generated at link time).
+- **Embree**: `EMBREE_MAX_ISA:STRING=AVX2` in `CMakeCache.txt`, presence of
+  `libembree_avx2.a`, and `embree-info` prints
   `SSE2 SSE4.2 AVX AVX2 (compile time enabled)`.
-- **ldd** : le build échoue si `libembree4.so.4` ou `libtbb.so.12` ne
-  viennent pas de `/usr/local/lib`, que ce soit pour `solstice` ou pour
-  `libs3d.so`, dans l'étape de build comme dans l'image finale :
+- **ldd**: the build fails unless `libembree4.so.4` and `libtbb.so.12` come
+  from `/usr/local/lib`, for both `solstice` and `libs3d.so`, in the build
+  stage as well as in the final image:
 
   ```text
   libembree4.so.4 => /usr/local/lib/libembree4.so.4
   libtbb.so.12 => /usr/local/lib/libtbb.so.12
   ```
 
-### Test sensible au nombre de CPU (préexistant, indépendant de l'AVX2)
+### CPU-count-sensitive test (pre-existing, unrelated to AVX2)
 
-`test_solstice_simulation_time_test01` à `test05` échouaient (SIGABRT) dans ce
-build sur une machine à 4 CPU. Ils échouaient aussi avec `CPU_FLAGS=-O2`
-(options d'origine), avec un Embree `AVX` et avec un Embree `SSE2`. Les
-options d'optimisation ne sont donc pas en cause. Analyse :
+`test_solstice_simulation_time_test01` to `test05` failed (SIGABRT) in this
+build on a 4-CPU machine. They also failed with `CPU_FLAGS=-O2` (the original
+flags), with an `AVX` Embree and with an `SSE2` Embree, so the optimisation
+flags are not the cause. Analysis:
 
-- Le test compare une exécution `-T date -L lieu` à une exécution `-D` avec
-  des angles imprimés en `%g` (6 chiffres). Les deux écarts-types doivent
-  donner des intervalles ±2σ qui se recouvrent.
-- Sur ces scènes, l'estimation est quasi déterministe et σ n'est qu'un
-  résidu d'arrondi : 0, ou environ 1e-9 selon la répartition des
-  échantillons entre threads. Le test ne passe que si l'un des deux σ vaut
-  exactement 0, auquel cas sa tolérance devient E/1000.
-- ssol dimensionne ses threads avec `omp_get_num_procs()`, qui suit
-  l'affinité CPU et ignore `OMP_NUM_THREADS=2`. Mesures sur test01 :
-  `-t 1/2/3` passent, `-t 4` échoue.
+- The test compares a `-T date -L location` run with a `-D` run whose angles
+  are printed with `%g` (6 digits). The ±2σ intervals of the two runs must
+  overlap.
+- On these scenes the estimate is almost deterministic and σ is only rounding
+  residue: 0, or about 1e-9, depending on how the samples are split between
+  threads. The test only passes if one of the two σ is exactly 0, in which
+  case its tolerance becomes E/1000.
+- ssol sizes its thread pool with `omp_get_num_procs()`, which follows the
+  CPU affinity and ignores `OMP_NUM_THREADS=2`. Measured on test01:
+  `-t 1/2/3` pass, `-t 4` fails.
 
-Correctif retenu, sans toucher aux tests : lancer les tests ssol et solstice
-sous `taskset` sur 2 CPU, ce qui réalise les « 2 threads » que
-`Dockerfile-noble` demande déjà via `OMP_NUM_THREADS=2`. Les 75 tests (ssol,
-sanim, solstice) passent alors avec `-O3 -march=x86-64-v3`, FMA compris.
-`Dockerfile-noble` a probablement le même problème sur un hôte à 4 CPU ou
-plus, par exemple un runner GitHub. La correction de fond relève du fork
-solstice : une tolérance relative dans `check_estimate`, ou des angles
-imprimés en `%.17g`. Je ne l'ai pas faite, puisque les commits sont épinglés.
+Fix chosen, without touching the tests: run the ssol and Solstice tests under
+`taskset` on 2 CPUs, which gives the "2 threads" `Dockerfile-noble` already
+asks for with `OMP_NUM_THREADS=2`. The 75 tests (ssol, sanim, Solstice) then
+pass with `-O3 -march=x86-64-v3`, FMA included. `Dockerfile-noble` probably
+has the same problem on a host with 4 or more CPUs, such as a GitHub runner.
+The real fix belongs in the solstice fork: a relative tolerance in
+`check_estimate`, or angles printed with `%.17g`. It is not done here because
+the commits are pinned.
 
-## Mesures
+## Measurements
 
-### Ce qui a été mesuré, et où
+### What was measured, and where
 
-Je n'ai pas eu accès aux deux machines. Les mesures ci-dessous viennent de la
-VM cloud qui a servi au développement : **4 vCPU « Intel Xeon @ 2.30GHz »**,
-sans SMT, 1 nœud NUMA, AVX-512 présent mais non utilisé, partagée donc
-bruitée. **Elles ne remplacent pas les mesures sur le i9 et le bi-Xeon :**
-`bench.sh` est fourni pour ça.
+The two target machines were not available. The figures below come from the
+cloud VM used for development: **4 vCPUs "Intel Xeon @ 2.30GHz"**, no SMT,
+1 NUMA node, AVX-512 present but not used, shared and therefore noisy.
+**They do not replace measurements on the i9 and the dual Xeon:** `bench.sh`
+is provided for that.
 
-**L'image `noble` d'origine n'a pas pu être construite ici** : l'hôte
-`www.meso-star.com`, d'où Star-Build télécharge l'Embree précompilé, est
-refusé par la politique réseau de cet environnement. La référence est donc
-`solstice-ref-avx-o2` : ce même Dockerfile avec `EMBREE_ISA=AVX` et
-`CPU_FLAGS=-O2`, c'est-à-dire les options de Dockerfile-noble et le plafond
-AVX de Star-Build, mais avec un Embree compilé localement. L'écart avec le
-binaire Méso-Star reste à mesurer sur vos machines (`bench.sh solstice-noble
-...`).
+**The original `noble` image could not be built here**: the host
+`www.meso-star.com`, from which Star-Build downloads the precompiled Embree,
+is refused by this environment's network policy. The baseline is therefore
+`solstice-ref-avx-o2`: this same Dockerfile with `EMBREE_ISA=AVX` and
+`CPU_FLAGS=-O2`, i.e. Dockerfile-noble's flags and Star-Build's AVX cap, but
+with a locally compiled Embree. The difference with Meso-Star's binary
+remains to be measured on your machines (`bench.sh solstice-noble ...`).
 
-Images comparées :
+Images compared:
 
-| image | Embree | bibliothèques Star |
+| image | Embree | Star libraries |
 |---|---|---|
-| `solstice-ref-avx-o2` | source, max AVX | `-O2` (options d'origine) |
+| `solstice-ref-avx-o2` | source, max AVX | `-O2` (original flags) |
 | `solstice-avx2embree-o2` | source, max AVX2 | `-O2` |
-| `solstice-noble-avx2` (défaut) | source, max AVX2 | `-O3 -march=x86-64-v3` |
+| `solstice-noble-avx2` (default) | source, max AVX2 | `-O3 -march=x86-64-v3` |
 | `solstice-noble-avx2-lto` | source, max AVX2 | `-O3 -march=x86-64-v3 -flto=auto` |
 
-### Monothread : effet des options de compilation
+### Single thread: effect of the compiler flags
 
-Mesuré avec 1 thread, peu sensible au voisinage de la VM. Médiane de 7
-exécutions, temps du processus `solstice` en secondes (min–max entre
-parenthèses).
+Measured with 1 thread, which is little affected by neighbours on the VM.
+Median of 7 runs, wall time of the `solstice` process in seconds (min–max in
+parentheses).
 
-| scène, 1 M échantillons, `-t 1` | ref AVX / -O2 | Embree AVX2 / -O2 | **AVX2 / -O3 v3** | AVX2 / -O3 v3 + LTO |
+| scene, 1 M samples, `-t 1` | ref AVX / -O2 | Embree AVX2 / -O2 | **AVX2 / -O3 v3** | AVX2 / -O3 v3 + LTO |
 |---|---:|---:|---:|---:|
-| `test01` (commande demandée) | 2,189 (2,14–2,31) | 2,184 (2,12–2,27) | **1,743 (1,72–1,79)** | 1,780 (1,73–1,83) |
-| gain vs ref | 1,00 | 1,00 | **1,26** | 1,23 |
-| champ 522 héliostats (`bench-field.py`) | 5,142 (5,00–5,50) | 5,073 (4,94–5,25) | **4,482 (4,44–4,55)** | 4,525 (4,36–4,64) |
-| gain vs ref | 1,00 | 1,01 | **1,15** | 1,14 |
+| `test01` (requested command) | 2.189 (2.14–2.31) | 2.184 (2.12–2.27) | **1.743 (1.72–1.79)** | 1.780 (1.73–1.83) |
+| speed-up vs ref | 1.00 | 1.00 | **1.26** | 1.23 |
+| 522-heliostat field (`bench-field.py`) | 5.142 (5.00–5.50) | 5.073 (4.94–5.25) | **4.482 (4.44–4.55)** | 4.525 (4.36–4.64) |
+| speed-up vs ref | 1.00 | 1.01 | **1.15** | 1.14 |
 
-### Commande demandée, 4 threads (3 répétitions, médiane)
+### Requested command, 4 threads (3 runs, median)
 
 `solstice -t 4 -D 0,75 -n 1000000 -R yaml/test01_receiver.yaml yaml/test01.yaml`
 
-| image | défaut (s) | `OMP_PROC_BIND=spread OMP_PLACES=cores` (s) |
+| image | default (s) | `OMP_PROC_BIND=spread OMP_PLACES=cores` (s) |
 |---|---:|---:|
-| ref AVX / -O2 | 0,751 (0,72–0,85) | 0,859 (0,77–0,87) |
-| AVX2 / -O3 v3 | 0,777 (0,69–1,06) | 0,728 (0,72–0,84) |
-| AVX2 / -O3 v3 + LTO | 0,770 (0,69–0,83) | 0,767 (0,70–0,86) |
+| ref AVX / -O2 | 0.751 (0.72–0.85) | 0.859 (0.77–0.87) |
+| AVX2 / -O3 v3 | 0.777 (0.69–1.06) | 0.728 (0.72–0.84) |
+| AVX2 / -O3 v3 + LTO | 0.770 (0.69–0.83) | 0.767 (0.70–0.86) |
 
-À 4 threads sur cette VM, la dispersion (±15 %) dépasse les écarts.
-test01 tourne en moins d'une seconde : le temps est dominé par le
-chargement de la scène et la création des threads. Le champ de 522
-héliostats à 4 M d'échantillons donne la même conclusion (8,2 à 9,2 s, sans
-écart significatif). Sur une VM partagée de 4 vCPU, le placement OpenMP
-n'apporte rien de mesurable, ce qui est normal sans SMT ni NUMA.
+At 4 threads on this VM, the spread (±15 %) exceeds the differences. test01
+runs in under a second, so the time is dominated by scene loading and thread
+start-up. The 522-heliostat field at 4 M samples leads to the same
+conclusion (8.2 to 9.2 s, no significant difference). On a shared 4-vCPU VM,
+OpenMP placement brings nothing measurable, which is expected without SMT or
+NUMA.
 
 ### Conclusions
 
-- **Le gain vient de `-O3 -march=x86-64-v3` sur les bibliothèques Star**
-  (+15 à +26 % en monothread). Les sommes, produits scalaires et tirages
-  aléatoires de ssol, star-sp et star-3d sont vectorisés en AVX2/FMA.
-- **Embree AVX → AVX2 n'apporte rien de mesurable** sur ces scènes (+0 à
-  +1 %). Avec des héliostats plans et un BVH peu profond, la traversée
-  Embree ne domine pas le temps. Je garde quand même `EMBREE_ISA=AVX2` : ce
-  n'est pas plus lent, c'est le bon niveau pour Haswell, et ça devient utile
-  sur des géométries maillées (STL) plus lourdes.
-- **LTO : aucun gain** (−3 à −1 %, dans le bruit). Les tests passent avec
-  LTO, mais le chemin chaud traverse des frontières de bibliothèques
-  partagées (ssol → s3d → embree), que LTO ne franchit pas. **`USE_LTO=0`
-  par défaut.**
-- **Résultats numériques** : identiques entre les images AVX2, avec ou sans
-  LTO. Ils diffèrent de la référence d'environ 0,1 σ (FMA et ordre
-  d'arrondi), ce qui est attendu et sans conséquence statistique.
+- **The gain comes from `-O3 -march=x86-64-v3` on the Star libraries**
+  (+15 to +26 % single-threaded). Sums, dot products and random draws in
+  ssol, star-sp and star-3d are vectorised with AVX2/FMA.
+- **Embree AVX → AVX2 brings nothing measurable** on these scenes (+0 to
+  +1 %). With flat heliostats and a shallow BVH, Embree's traversal does not
+  dominate the time. `EMBREE_ISA=AVX2` is kept anyway: it is not slower, it is
+  the right level for Haswell, and it helps on heavier meshed (STL) geometry.
+- **LTO: no gain** (−3 to −1 %, within noise). The tests pass with LTO, but
+  the hot path crosses shared-library boundaries (ssol → s3d → embree) that
+  LTO cannot cross. **`USE_LTO=0` by default.**
+- **Numerical results**: identical between the AVX2 images, with or without
+  LTO. They differ from the baseline by about 0.1 σ (FMA and rounding order),
+  which is expected and statistically irrelevant.
 
-### À mesurer sur vos machines
+### To measure on your machines
 
 ```sh
-# Images : construire les trois variantes
+# Images: build the three variants
 docker build -t solstice-noble          -f solstice-build/Dockerfile-noble      solstice-build
 docker build -t solstice-noble-avx2     -f solstice-build/Dockerfile-noble-avx2 solstice-build
 docker build -t solstice-noble-avx2-lto --build-arg USE_LTO=1 \
              -f solstice-build/Dockerfile-noble-avx2 solstice-build
 
-# i9-10900K : 10 contre 20 threads, défaut contre OMP_PROC_BIND/OMP_PLACES
+# i9-10900K: 10 vs 20 threads, default vs OMP_PROC_BIND/OMP_PLACES
 solstice-build/bench.sh solstice-noble solstice-noble-avx2 solstice-noble-avx2-lto
 
-# bi-Xeon : 12 contre 24 threads ; défaut, bind, interleave, bind+interleave
-# (ajoutés automatiquement quand lscpu voit 2 nœuds NUMA)
+# Dual Xeon: 12 vs 24 threads; default, bind, interleave, bind+interleave
+# (added automatically when lscpu reports 2 NUMA nodes)
 solstice-build/bench.sh solstice-noble solstice-noble-avx2 solstice-noble-avx2-lto
 
-# Scène plus représentative (optionnel)
+# More representative scene (optional)
 python3 solstice-build/bench-field.py /tmp/field
 solstice-build/bench.sh -n 4000000 -y /tmp/field/field.yaml solstice-noble solstice-noble-avx2
 ```
 
-`bench.sh` écrit `results.csv`, `summary.md` (le tableau Markdown à coller
-ici) et les sorties Solstice de chaque cas. Les images alternent à l'intérieur
-de chaque répétition, et le temps est mesuré dans le conteneur, sans le
-démarrage de Docker.
+`bench.sh` writes `results.csv`, `summary.md` (the Markdown table to paste
+here) and the Solstice output of each case. Images alternate within each
+repetition, and the time is measured inside the container, excluding Docker
+start-up.
 
-| machine | image | threads | réglage | médiane (s) | gain |
+| machine | image | threads | setting | median (s) | speed-up |
 |---|---|---:|---|---:|---:|
-| i9-10900K | noble / avx2 / avx2-lto | 10, 20 | défaut, bind | *à mesurer* | |
-| 2× E5-2620 v3 | noble / avx2 / avx2-lto | 12, 24 | défaut, bind, interleave, bind+interleave | *à mesurer* | |
+| i9-10900K | noble / avx2 / avx2-lto | 10, 20 | default, bind | *to measure* | |
+| 2× E5-2620 v3 | noble / avx2 / avx2-lto | 12, 24 | default, bind, interleave, bind+interleave | *to measure* | |
 
 ## Proxmox VE 9
 
 ### VM
 
-Le type de CPU par défaut, **`x86-64-v2-AES`, n'expose pas l'AVX2** : l'image
-s'arrête alors avec « AVX2 absent : type de CPU Proxmox ? ».
+The default CPU type, **`x86-64-v2-AES`, does not expose AVX2**: the image
+then stops with "AVX2 missing: check the Proxmox CPU type".
 
 ```sh
-# Type de CPU : "host" (tout le jeu d'instructions du Xeon, pas de migration
-# à chaud vers un autre modèle) ou au minimum "x86-64-v3".
+# CPU type: "host" (the Xeon's full instruction set, no live migration to
+# another CPU model) or at least "x86-64-v3".
 qm set <vmid> --cpu host
 
-# Topologie identique à l'hôte, NUMA activé, tous les threads alloués
-# (2 sockets × 12 vCPU = 24 threads matériels ; cores 6 = cœurs physiques seulement)
+# Same topology as the host, NUMA enabled, every thread allocated
+# (2 sockets × 12 vCPUs = 24 hardware threads; cores 6 = physical cores only)
 qm set <vmid> --sockets 2 --cores 12 --numa 1
 
-# Optionnel : lier chaque nœud NUMA virtuel au nœud physique correspondant
+# Optional: bind each virtual NUMA node to the matching physical node
 qm set <vmid> --numa0 cpus=0-11,hostnodes=0,memory=16384,policy=bind \
               --numa1 cpus=12-23,hostnodes=1,memory=16384,policy=bind
 ```
 
-Dans l'interface : *Hardware → Processors → Type = host*, *Sockets = 2*,
-*Cores = 12*, case *Enable NUMA*. Arrêtez puis redémarrez la VM : un simple
-reboot depuis l'invité ne recharge pas le type de CPU.
+In the web interface: *Hardware → Processors → Type = host*, *Sockets = 2*,
+*Cores = 12*, *Enable NUMA* checked. Shut the VM down and start it again: a
+reboot from inside the guest does not reload the CPU type.
 
-### LXC (alternative sans couche de virtualisation)
+### LXC (alternative without a virtualisation layer)
 
-Un conteneur LXC partage le noyau de l'hôte : il voit directement les
-drapeaux du Xeon (pas de « type de CPU » à régler) et la vraie topologie
-NUMA, sans surcoût de virtualisation. Pour y faire tourner Docker, activez
-`features: nesting=1,keyctl=1` dans `/etc/pve/lxc/<ctid>.conf` (*Options →
-Features*). Ne limitez pas `cores:`, ou mettez 24. Pour `numactl`, ajoutez
-toujours `--cap-add SYS_NICE` au `docker run`. Selon le profil AppArmor du
-conteneur, `set_mempolicy` peut rester refusé : testez avec
+An LXC container shares the host kernel: it sees the Xeon's flags directly
+(there is no "CPU type" to set) and the real NUMA topology, with no
+virtualisation overhead. To run Docker inside it, enable
+`features: nesting=1,keyctl=1` in `/etc/pve/lxc/<ctid>.conf` (*Options →
+Features*). Do not limit `cores:`, or set it to 24. For `numactl`, still add
+`--cap-add SYS_NICE` to `docker run`. Depending on the container's AppArmor
+profile, `set_mempolicy` may still be refused: test with
 `docker run --rm --cap-add SYS_NICE solstice-noble-avx2 numactl --interleave=all true`.
 
-### Vérifier l'AVX2 dans l'invité
+### Checking AVX2 in the guest
 
 ```sh
-grep -o -w -E 'avx2|fma|bmi2|movbe' /proc/cpuinfo | sort -u   # doit lister les 4
-lscpu | grep -E 'Model name|Socket|NUMA node'                  # 2 nœuds NUMA attendus sur le bi-Xeon
+grep -o -w -E 'avx2|fma|bmi2|movbe' /proc/cpuinfo | sort -u   # must list all 4
+lscpu | grep -E 'Model name|Socket|NUMA node'                  # 2 NUMA nodes expected on the dual Xeon
 docker run --rm solstice-noble-avx2 embree-info | grep -A1 'Targets'
-docker run --rm solstice-noble-avx2 solstice --version         # message clair si AVX2 absent
+docker run --rm solstice-noble-avx2 solstice --version         # clear message if AVX2 is missing
 ```
 
-## Réglages OpenMP recommandés
+## Recommended OpenMP settings
 
-Ce sont des points de départ, à confirmer avec `bench.sh` : aucune mesure
-SMT ni NUMA n'a été possible ici.
+These are starting points, to be confirmed with `bench.sh`: no SMT or NUMA
+measurement was possible here.
 
-| machine | point de départ | justification |
+| machine | starting point | rationale |
 |---|---|---|
-| i9-10900K (1 socket, SMT) | `-t 20`, sans variable OMP ; comparer à `-t 10` + `OMP_PROC_BIND=spread OMP_PLACES=cores` | Le lancer de rayons Monte-Carlo est limité par la latence mémoire et les branchements, et profite en général du SMT. Sur un seul socket, le placement change peu de chose. |
-| 2× E5-2620 v3 (2 nœuds NUMA) | `-t 24`, `OMP_PROC_BIND=spread OMP_PLACES=cores`, `numactl --interleave=all` (avec `--cap-add SYS_NICE`) ; comparer à `-t 12` | `spread` répartit les threads sur les deux sockets. Le BVH et la scène sont construits par le thread principal : en « first touch », toute leur mémoire tombe sur le nœud 0, et l'entrelacement répartit ces pages partagées en lecture entre les deux contrôleurs mémoire. |
+| i9-10900K (1 socket, SMT) | `-t 20`, no OMP variable; compare with `-t 10` + `OMP_PROC_BIND=spread OMP_PLACES=cores` | Monte-Carlo ray tracing is bound by memory latency and branches, and usually benefits from SMT. On a single socket, placement changes little. |
+| 2× E5-2620 v3 (2 NUMA nodes) | `-t 24`, `OMP_PROC_BIND=spread OMP_PLACES=cores`, `numactl --interleave=all` (with `--cap-add SYS_NICE`); compare with `-t 12` | `spread` distributes the threads over both sockets. The BVH and the scene are built by the main thread: with first-touch allocation all their memory lands on node 0, and interleaving spreads these read-shared pages over both memory controllers. |
 
-Le résultat dépend du nombre de threads (`-t`), parce que les sous-flux
-aléatoires sont répartis par thread. Pour reproduire un calcul, gardez le
-même `-t` (et le même état RNG, voir plus bas).
+The result depends on the thread count (`-t`), because the random
+sub-streams are assigned per thread. To reproduce a computation, keep the
+same `-t` (and the same RNG state, see below).
 
-## Deux machines en parallèle, puis fusion des résultats
+## Two machines in parallel, then merging the results
 
-Solstice n'a **pas d'option de graine**. Il a `-G istate=FICHIER:ostate=FICHIER`,
-qui lit et écrit l'état du générateur Threefry-4×64 (Random123, à compteur).
-Le fichier contient 4 mots de compteur, 4 mots de clé, puis la position dans
-le bloc. L'état initial par défaut est `0 0 0 0 0 0 0 0 0`. Deux clés
-différentes donnent **deux flux indépendants**, ce qui est la propriété de
-conception d'un générateur à compteur. C'est vérifié ici :
-`istate=0 0 0 0 0 …` reproduit exactement l'exécution par défaut, la clé 1
-donne un flux différent et reproductible, et `ostate` garde la clé (le
-compteur avance).
+Solstice has **no seed option**. It has `-G istate=FILE:ostate=FILE`, which
+reads and writes the state of its Threefry-4×64 generator (Random123,
+counter-based). The file holds 4 counter words, 4 key words, then the
+position in the block. The default initial state is `0 0 0 0 0 0 0 0 0`. Two
+different keys give **two independent streams**, which is what counter-based
+generators are designed for. Checked here: `istate=0 0 0 0 0 …` reproduces
+the default run exactly, key 1 gives a different and reproducible stream, and
+`ostate` keeps the key (the counter advances).
 
 ```sh
-printf '0 0 0 0 0 0 0 0 0\n' > key0.rng      # = graine par défaut
-printf '0 0 0 0 1 0 0 0 0\n' > key1.rng      # flux indépendant
+printf '0 0 0 0 0 0 0 0 0\n' > key0.rng      # = default seed
+printf '0 0 0 0 1 0 0 0 0\n' > key1.rng      # independent stream
 
 # i9-10900K
 docker run --rm -v "$PWD:/w" -w /w solstice-noble-avx2 \
     solstice -t 20 -D 0,75 -n 3000000 -G istate=key0.rng -o A.out -R rcv.yaml plant.yaml
-# bi-Xeon, en même temps
+# Dual Xeon, at the same time
 docker run --rm --cap-add SYS_NICE -v "$PWD:/w" -w /w solstice-noble-avx2 \
     numactl --interleave=all \
     solstice -t 24 -D 0,75 -n 2000000 -G istate=key1.rng -o B.out -R rcv.yaml plant.yaml
 
-# Fusion (Python 3, bibliothèque standard seulement)
+# Merge (Python 3, standard library only)
 python3 solstice-build/merge-mc.py A.out B.out > merged.out
 ```
 
-Répartissez `-n` selon la vitesse relative des deux machines, mesurée avec
-`bench.sh`, pour qu'elles finissent ensemble. Pour un calcul suivant, prenez
-d'autres clés (2, 3, …) ou repartez des `ostate` de chaque machine.
+Split `-n` according to the relative speed of the two machines, measured with
+`bench.sh`, so that they finish together. For a later computation, use other
+keys (2, 3, …) or start again from each machine's `ostate`.
 
-`merge-mc.py` suit la grammaire de `solstice-output(5)`. Chaque valeur est
-une estimation « E SE » sur les N expériences de son exécution. Pour des
-exécutions indépendantes :
+`merge-mc.py` follows the `solstice-output(5)` grammar. Every value is an
+"E SE" estimate over the N experiments of its run. For independent runs:
 
     E  = Σ Nᵢ·Eᵢ / Σ Nᵢ
     SE = √(Σ Nᵢ²·SEᵢ²) / Σ Nᵢ
 
-Le script fusionne les résultats globaux, les récepteurs, les primaires
-(pondérées par leur propre nombre d'échantillons), les couples
-récepteur×primaire et les cartes VTK par maille (`per_primitive`). Il
-vérifie que les deux entrées décrivent la même scène et les mêmes
-directions solaires. Les efficacités, qui sont des rapports, sont fusionnées
-par la même moyenne pondérée : c'est exact si les N sont égaux, au premier
-ordre sinon. Validation sur le champ de 522 héliostats : deux exécutions de
-200 000 échantillons (clés 0 et 1) fusionnées, comparées à une exécution de
-400 000 échantillons. Le rapport médian des SE vaut 1,000 sur 3 582
-estimations, et l'écart sur le flux absorbé est de 0,16 σ.
+The script merges the global results, receivers, primaries (weighted by their
+own sample counts), receiver×primary pairs and per-cell VTK maps
+(`per_primitive`). It checks that the inputs describe the same scene and the
+same sun directions. Efficiencies, which are ratios, are merged with the same
+weighted mean: exact when the N are equal, to first order otherwise.
+Validation on the 522-heliostat field: two 200,000-sample runs (keys 0 and 1)
+merged and compared with one 400,000-sample run. The median SE ratio is 1.000
+over 3,582 estimates, and the absorbed-flux difference is 0.16 σ.
 
-## Limites
+## Limitations
 
-- Mesures faites sur une VM cloud de 4 vCPU, pas sur le i9 ni le bi-Xeon.
-  SMT, NUMA et `numactl` n'ont pu être mesurés que fonctionnellement.
-- L'image `noble` d'origine (Embree Méso-Star) n'a pas pu être construite ici
-  (hôte refusé par le réseau) ; la référence utilise les mêmes options, avec
-  un Embree compilé localement.
-- libyaml (analyse de l'entrée), Clipper2 (polygones 2D à la mise en place)
-  et Embree/TBB (options CMake propres, répartition par ISA) ne reçoivent pas
-  `CPU_FLAGS` : ils sont hors du chemin chaud, ou déjà optimisés par ISA.
-- Embree signale que les modes FTZ/DAZ du MXCSR ne sont pas activés par
-  l'application. Les activer dans ssol pourrait accélérer les calculs sur
-  nombres dénormaux, mais c'est une modification du code de Solstice, pas de
-  la construction : non fait.
-- L'image exige x86-64-v3 : pour une machine plus ancienne, gardez
-  `solstice-noble` (ou reconstruisez avec `EMBREE_ISA=AVX CPU_FLAGS=-O2`).
+- Measurements were taken on a 4-vCPU cloud VM, not on the i9 or the dual
+  Xeon. SMT, NUMA and `numactl` could only be checked functionally.
+- The original `noble` image (Meso-Star Embree) could not be built here (host
+  refused by the network); the baseline uses the same flags with a locally
+  compiled Embree.
+- libyaml (input parsing), Clipper2 (2D polygons at set-up) and Embree/TBB
+  (their own CMake flags, per-ISA dispatch) do not receive `CPU_FLAGS`: they
+  are outside the hot path, or already optimised per ISA.
+- Embree reports that the application does not enable the FTZ/DAZ modes of
+  MXCSR. Enabling them in ssol could speed up computations on denormal
+  numbers, but that is a change to Solstice's code, not to the build: not
+  done.
+- The image requires x86-64-v3: for an older machine, keep `solstice-noble`
+  (or rebuild with `EMBREE_ISA=AVX CPU_FLAGS=-O2`).
