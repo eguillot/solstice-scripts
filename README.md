@@ -113,6 +113,14 @@ python sim_crs.py
 * You should see various output, followed by "Completed successfully". Also note the output what says "Case directory is...".
 
 * In the case directory, you will file output files including `.csv` files that can be opened using Excel, and `.vtk` files that contain 3D graphics can be opened in Paraview.
+* To read the `.vtk` flux maps without Paraview, convert them to CSV tables and PNG maps:
+
+```bash
+solstice-vtk-convert 90-45-receiver.vtk -o maps --grid 120x60
+# or: python -m solsticepy.vtk_convert ...
+```
+
+  For each file this writes `<name>_cells.csv` (one row per triangle: position, area, normal, map coordinates `u`/`v`, every field with its Monte-Carlo standard error `_SE`), `<name>_summary.csv` (min, max, mean and integral of each field: for a flux map in W/m2 the integral is the power on the receiver in W) and one PNG map per non-zero field. Flat receivers are drawn face on, cylindrical receivers are unrolled (their end caps drawn above and below), other shapes in 3D. `--grid NUxNV` also writes each map sampled on a regular grid, as a matrix for a spreadsheet. See `--help` for the other options (`--fields`, `--projection`, `--with-se`, `--vmin`/`--vmax`, `--cmap`, `--view`).
 
 # References
 

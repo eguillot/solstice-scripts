@@ -29,5 +29,6 @@ setuptools.setup(name='solsticepy'
 	]
 	,install_requires=['scipy','numpy','uncertainties','matplotlib','colorama']
 	,python_requires='>=2.7'
+	,entry_points={'console_scripts': ['solstice-vtk-convert=solsticepy.vtk_convert:main']}
 )
 

@@ -57,6 +57,16 @@ Generate 3D views of a heliostat field
 
 .. autofunction:: solsticepy.gen_vtk
 
+Convert VTK results to CSV and PNG (without ParaView)
+=====================================================
+
+.. automodule:: solsticepy.vtk_convert
+
+.. autofunction:: solsticepy.vtk_convert.convert_vtk
+.. autofunction:: solsticepy.vtk_convert.read_vtk_mesh
+.. autofunction:: solsticepy.vtk_convert.project
+.. autofunction:: solsticepy.vtk_convert.grid_sample
+
 Find Solstice programs in Windows
 =================================
 
