@@ -1,0 +1,62 @@
+# Build solstice-build/Dockerfile-noble-avx2 on a GitHub-hosted runner. The
+# image build runs the libyaml, ssol, sanim and Solstice test suites and checks
+# the compiler flags; the steps below then check the image itself. Started by
+# hand only: Actions > "Solstice Docker AVX2" > Run workflow.
+
+name: Solstice Docker AVX2
+
+on:
+  workflow_dispatch:
+    inputs:
+      embree_isa:
+        description: Embree EMBREE_MAX_ISA (SSE2, SSE4.2, AVX, AVX2, AVX512)
+        default: AVX2
+      cpu_flags:
+        description: Compiler flags of the Star libraries
+        default: -O3 -march=x86-64-v3
+      use_lto:
+        description: Link-time optimisation (0 or 1)
+        default: "0"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: CPU of the runner
+      run: |
+        grep -m1 '^model name' /proc/cpuinfo
+        grep -m1 '^flags' /proc/cpuinfo | grep -o -w -E 'avx2|fma|avx512f' | sort -u
+
+    - name: Build the image (includes the test suites)
+      env:
+        EMBREE_ISA: ${{ inputs.embree_isa }}
+        CPU_FLAGS: ${{ inputs.cpu_flags }}
+        USE_LTO: ${{ inputs.use_lto }}
+      run: |
+        docker build --platform linux/amd64 \
+          --build-arg JOBS="$(nproc)" \
+          --build-arg EMBREE_ISA="${EMBREE_ISA}" \
+          --build-arg CPU_FLAGS="${CPU_FLAGS}" \
+          --build-arg USE_LTO="${USE_LTO}" \
+          -t solstice-noble-avx2 -f solstice-build/Dockerfile-noble-avx2 solstice-build
+
+    - name: Check the image
+      run: |
+        docker run --rm solstice-noble-avx2 solstice --version
+        docker run --rm solstice-noble-avx2 embree-info
+        docker run --rm solstice-noble-avx2 sh -c 'ldd /usr/local/bin/solstice | grep -E "libembree4|libtbb"'
+        docker run --rm -w /usr/local/src/solstice solstice-noble-avx2 \
+          solstice -t "$(nproc)" -D 0,75 -n 100000 -R yaml/test01_receiver.yaml yaml/test01.yaml > /dev/null
+
+    - name: Extract the archive
+      run: |
+        docker run --rm -e SOLSTICE_SKIP_CPU_CHECK=1 -v "$PWD:/host" solstice-noble-avx2 \
+          sh -c 'cp solstice-*.tar.gz /host/'
+        ls -l solstice-*.tar.gz
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: solstice-noble-avx2
+        path: solstice-*.tar.gz
