@@ -1,0 +1,6 @@
+- name: flat
+  side: FRONT_AND_BACK
+  per_primitive: INCOMING_AND_ABSORBED
+- name: tube
+  side: FRONT_AND_BACK
+  per_primitive: INCOMING_AND_ABSORBED
