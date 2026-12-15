@@ -5,7 +5,7 @@
 
 Each input is the output of the same solstice command (same plant, receivers
 and sun directions) run with a different -G istate=... key, e.g. on two
-machines; see README-avx2.md. Every value of solstice-output(5) is an estimate
+machines; see README-merge.md. Every value of solstice-output(5) is an estimate
 "E SE" over the N experiments of its run. For independent runs i:
 
     E  = sum(N_i * E_i) / sum(N_i)

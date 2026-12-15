@@ -320,53 +320,14 @@ measurement was possible here.
 
 The result depends on the thread count (`-t`), because the random
 sub-streams are assigned per thread. To reproduce a computation, keep the
-same `-t` (and the same RNG state, see below).
+same `-t` (and the same RNG state, see [README-merge.md](README-merge.md)).
 
-## Two machines in parallel, then merging the results
+## Two machines in parallel
 
-Solstice has **no seed option**. It has `-G istate=FILE:ostate=FILE`, which
-reads and writes the state of its Threefry-4×64 generator (Random123,
-counter-based). The file holds 4 counter words, 4 key words, then the
-position in the block. The default initial state is `0 0 0 0 0 0 0 0 0`. Two
-different keys give **two independent streams**, which is what counter-based
-generators are designed for. Checked here: `istate=0 0 0 0 0 …` reproduces
-the default run exactly, key 1 gives a different and reproducible stream, and
-`ostate` keeps the key (the counter advances).
-
-```sh
-printf '0 0 0 0 0 0 0 0 0\n' > key0.rng      # = default seed
-printf '0 0 0 0 1 0 0 0 0\n' > key1.rng      # independent stream
-
-# i9-10900K
-docker run --rm -v "$PWD:/w" -w /w solstice-noble-avx2 \
-    solstice -t 20 -D 0,75 -n 3000000 -G istate=key0.rng -o A.out -R rcv.yaml plant.yaml
-# Dual Xeon, at the same time
-docker run --rm --cap-add SYS_NICE -v "$PWD:/w" -w /w solstice-noble-avx2 \
-    numactl --interleave=all \
-    solstice -t 24 -D 0,75 -n 2000000 -G istate=key1.rng -o B.out -R rcv.yaml plant.yaml
-
-# Merge (Python 3, standard library only)
-python3 solstice-build/merge-mc.py A.out B.out > merged.out
-```
-
-Split `-n` according to the relative speed of the two machines, measured with
-`bench.sh`, so that they finish together. For a later computation, use other
-keys (2, 3, …) or start again from each machine's `ostate`.
-
-`merge-mc.py` follows the `solstice-output(5)` grammar. Every value is an
-"E SE" estimate over the N experiments of its run. For independent runs:
-
-    E  = Σ Nᵢ·Eᵢ / Σ Nᵢ
-    SE = √(Σ Nᵢ²·SEᵢ²) / Σ Nᵢ
-
-The script merges the global results, receivers, primaries (weighted by their
-own sample counts), receiver×primary pairs and per-cell VTK maps
-(`per_primitive`). It checks that the inputs describe the same scene and the
-same sun directions. Efficiencies, which are ratios, are merged with the same
-weighted mean: exact when the N are equal, to first order otherwise.
-Validation on the 522-heliostat field: two 200,000-sample runs (keys 0 and 1)
-merged and compared with one 400,000-sample run. The median SE ratio is 1.000
-over 3,582 estimates, and the absorbed-flux difference is 0.16 σ.
+Solstice has no seed option, but `-G istate=` with a different Threefry key per
+machine gives independent random streams, and `merge-mc.py` combines the
+outputs. The procedure, its validation and the merge formulas are in
+[README-merge.md](README-merge.md).
 
 ## Limitations
 
