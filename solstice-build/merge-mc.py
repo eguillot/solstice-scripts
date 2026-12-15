@@ -25,6 +25,17 @@ def fail(msg):
     sys.exit("merge-mc.py: " + msg)
 
 
+def is_number(tok):
+    """True for any token float() accepts, including nan and inf: a VTK cell
+    can hold them (e.g. a 0/0 ratio) and they start with a letter, so the
+    first character alone would mistake them for a section keyword."""
+    try:
+        float(tok)
+    except ValueError:
+        return False
+    return True
+
+
 def merge_estimates(pairs, weights):
     """pairs: [(E, SE), ...] for one quantity; weights: matching N_i."""
     if all(e == -1 and s == -1 for e, s in pairs):
@@ -116,10 +127,12 @@ def main(paths):
         while row < nlines and not files[0][row].startswith("#--- Sun"):
             lines = take()
             first = lines[0].split()
-            if first and first[0][0].isalpha() or lines[0].startswith("#"):
+            # Keyword lines (SCALARS, LOOKUP_TABLE, POINTS, ...) open or close
+            # a section; numeric lines, nan and inf included, are data.
+            if first and not is_number(first[0]) or lines[0].startswith("#"):
                 in_scalars = first[:1] == ["SCALARS"] and first[-1] == "2" \
                     or (in_scalars and first[:1] == ["LOOKUP_TABLE"])
-            if in_scalars and len(first) == 2 and first[0][0] in "-0123456789":
+            if in_scalars and len(first) == 2 and is_number(first[0]):
                 out.append(merge_line(lines, 0, weights))
             elif len(set(lines)) == 1:
                 out.append(lines[0])
