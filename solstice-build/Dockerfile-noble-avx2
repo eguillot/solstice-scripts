@@ -27,6 +27,12 @@
 # under Docker's default seccomp profile):
 #   docker run --cap-add SYS_NICE ... solstice-noble-avx2 numactl --interleave=all solstice -t 24 ...
 #
+# Results are statistically equivalent to solstice-noble, not bit-identical.
+# Measured differences come from Embree's kernel ISA, not from CPU_FLAGS:
+# outputs were identical between CPU_FLAGS=-O2 and the default (with or
+# without LTO) for the same Embree, and differed with EMBREE_ISA=AVX. Use the
+# same image, the same -t and the same -G istate to reproduce a run exactly.
+#
 # The entry point refuses to start when /proc/cpuinfo lacks avx2 or fma (e.g. a
 # Proxmox VM with the default x86-64-v2-AES CPU type) instead of crashing on an
 # illegal instruction; SOLSTICE_SKIP_CPU_CHECK=1 disables the check.
