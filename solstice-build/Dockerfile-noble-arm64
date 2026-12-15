@@ -1,0 +1,116 @@
+# From the repository root, natively on Apple Silicon (no Rosetta, no x86-64
+# binary: Embree 4 and oneTBB are compiled from source for AArch64):
+#   docker build --platform linux/arm64 -t solstice-noble-arm64 -f solstice-build/Dockerfile-noble-arm64 solstice-build
+#   docker run --rm solstice-noble-arm64 solstice --version
+#   docker run --rm -v "$PWD:/host" solstice-noble-arm64 sh -c 'cp solstice-*.tar.gz /host/'
+#   docker run --rm -e OMP_NUM_THREADS=8 -e OMP_PROC_BIND=false -v solstice-out:/work -w /work solstice-noble-arm64 solstice -t 8 ...
+#
+# Build arguments (defaults are the fastest configuration measured, see README-arm64.md):
+#   JOBS=4          parallel make jobs
+#   EMBREE_ISA=NEON2X
+#                   Embree ISA: NEON2X (8-wide BVH, NEON double-pumped) or NEON (4-wide)
+#   CPU_FLAGS="-march=armv8.4-a+fp16+dotprod"
+#                   CPU targeting for Embree, oneTBB (clang) and the Star libraries (gcc).
+#                   Must be accepted by both compilers (checked at build time) and must
+#                   not be 'native'. The default runs on every Apple M chip (M1 and later).
+#                   -mcpu=apple-m1 is refused because GCC 13 does not know it.
+#   USE_LTO=0       1 adds -flto=auto to the Star libraries (each library separately).
+#
+# Known test failures at the pinned commits (tests are not disabled): see README-arm64.md.
+#
+# At run time, solstice -t N starts N OpenMP threads (libgomp). On chips mixing
+# performance and efficiency cores, set -t / OMP_NUM_THREADS to the number of CPUs
+# given to Docker and keep OMP_PROC_BIND=false (the default): see README-arm64.md.
+FROM --platform=linux/arm64 ubuntu:24.04 AS build
+
+# Refuse to build anything under an x86-64 (or emulated x86-64) platform.
+RUN test "$(uname -m)" = aarch64 \
+    || { echo "Dockerfile-noble-arm64 must be built for linux/arm64, got $(uname -m)" >&2; exit 1; }
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        autoconf automake build-essential ca-certificates clang cmake curl file \
+        git libtool m4 mandoc pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG JOBS=4
+# jdpipe/libyaml, binary-search-anchors. Embed it in Solstice so an installed
+# distribution copy of LibYAML cannot replace the tested loader at runtime.
+ARG LIBYAML_COMMIT=a6cc7b5b32aebeb6730c54dfd027b27d34700443
+WORKDIR /build/libyaml
+RUN git init . \
+    && git fetch --depth 1 https://github.com/jdpipe/libyaml.git "${LIBYAML_COMMIT}" \
+    && git checkout --detach FETCH_HEAD \
+    && ./bootstrap \
+    && ./configure --prefix=/opt/solstice-yaml --disable-shared --enable-static --with-pic \
+    && make -j"${JOBS}" \
+    && make check \
+    && make install
+
+# Use Star-Build for the release dependencies, including Embree 4 and TBB.
+ARG STAR_BUILD_COMMIT=583cb3f9e03d9c4ae97c81b9093a5294d73d8642
+ARG SOLSTICE_VERSION=0.11
+WORKDIR /build/star-build
+RUN git init . \
+    && git fetch --depth 1 https://gitlab.com/meso-star/star-build.git "${STAR_BUILD_COMMIT}" \
+    && git checkout --detach FETCH_HEAD
+COPY configure-forks.sh /build/configure-forks.sh
+RUN sh /build/configure-forks.sh
+
+# AArch64 patches (see configure-arm64.sh and README-arm64.md): Embree/oneTBB
+# from source, clang + CPU_FLAGS for them, -O3 + CPU_FLAGS and AArch64
+# hardening for every Star library.
+ARG CPU_FLAGS="-march=armv8.4-a+fp16+dotprod"
+COPY configure-arm64.sh /build/configure-arm64.sh
+RUN sh /build/configure-arm64.sh check-flags \
+    && sh /build/configure-arm64.sh star-build
+
+# oneTBB first, in its own layer, so that changing EMBREE_ISA reuses it.
+RUN make -j"${JOBS}" BUILD=src/sys-libs/tbb_2022.2.0-rc1.sh \
+        PREFIX=/usr/local BUILD_TYPE=RELEASE install
+
+ARG EMBREE_ISA=NEON2X
+RUN sh /build/configure-arm64.sh embree \
+    && make -j"${JOBS}" BUILD=src/sci-libs/embree_4.4.0.sh \
+        PREFIX=/usr/local BUILD_TYPE=RELEASE install \
+    && grep -qx "EMBREE_MAX_ISA:STRING=${EMBREE_ISA}" cache/embree/*/build/CMakeCache.txt
+
+ARG USE_LTO=0
+ENV PKG_CONFIG_PATH=/opt/solstice-yaml/lib/pkgconfig
+RUN test "$(pkg-config --variable=prefix yaml-0.1)" = /opt/solstice-yaml \
+    && make -j"${JOBS}" BUILD="src/rad-apps/solstice_${SOLSTICE_VERSION}.sh" \
+        PREFIX=/usr/local BUILD_TYPE=RELEASE install \
+    && ldconfig \
+    && solstice --version \
+    && cd cache/solstice/* \
+    && solstice -t 1 -D 0,75 -n 1000 \
+        -R yaml/test01_receiver.yaml \
+        yaml/test01.yaml > /dev/null
+
+# Upstream's test executables also need the private dependencies of its
+# internal static parser, receiver and solver-core archives.
+RUN OMP_NUM_THREADS=2 make -C cache/ssol/* -j"${JOBS}" test \
+    && make -C cache/sanim/* -j"${JOBS}" test \
+    && OMP_NUM_THREADS=2 make -C cache/solstice/* \
+        -j"${JOBS}" PCFLAGS=--static test
+
+# Fail if anything is not AArch64, if Embree lacks the requested ISA or if the
+# CPU flags did not reach Embree, oneTBB, star-3d, ssol and solstice.
+RUN sh /build/configure-arm64.sh verify
+
+# Retain the archive layout used by the existing --strip-components=3 installer.
+RUN name="solstice-${SOLSTICE_VERSION}-$(uname -m)-noble" \
+    && install -Dm644 /build/libyaml/License /usr/local/share/doc/libyaml/License \
+    && mkdir -p "/out/${name}/usr" \
+    && cp -a /usr/local "/out/${name}/usr/" \
+    && tar -C /out -czf "/out/${name}.tar.gz" "${name}"
+
+FROM --platform=linux/arm64 ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /home/john
+COPY --from=build /out/solstice-*.tar.gz ./
+RUN tar -xzf solstice-*.tar.gz --strip-components=1 -C / \
+    && ldconfig \
+    && solstice --version
+
+LABEL description="Solstice on Ubuntu 24.04 with target-aligned tracking, quadricxy geometry, local ray-origin searches and indexed LibYAML anchor lookup"
