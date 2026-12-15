@@ -1,0 +1,154 @@
+# Solstice on Ubuntu 24.04 for x86-64 CPUs with AVX2 + FMA (x86-64-v3: Intel
+# Haswell, e.g. Xeon E5-2600 v3, Comet Lake i9-10900K, AMD Zen and later).
+# Same sources, forks, LibYAML and tests as Dockerfile-noble, but Embree 4.4.0
+# and oneTBB are compiled from source with AVX2 kernels, and the Star libraries
+# with -O3 -march=x86-64-v3. See README-avx2.md for measurements and Proxmox.
+#
+# From the repository root:
+#   docker build --platform linux/amd64 -t solstice-noble-avx2 -f solstice-build/Dockerfile-noble-avx2 solstice-build
+#   docker run --rm solstice-noble-avx2 solstice --version
+#   docker run --rm -e SOLSTICE_SKIP_CPU_CHECK=1 -v "$PWD:/host" solstice-noble-avx2 sh -c 'cp solstice-*.tar.gz /host/'
+#   docker run --rm solstice-noble-avx2 embree-info    # Embree kernels selected on this CPU
+#
+# Build arguments:
+#   JOBS=4                          parallel make jobs
+#   EMBREE_ISA=AVX2                 Embree EMBREE_MAX_ISA: SSE2, SSE4.2, AVX, AVX2 or AVX512
+#                                   (Embree also builds every lower ISA and picks one at run time)
+#   CPU_FLAGS="-O3 -march=x86-64-v3"
+#                                   compiler flags of the Star libraries and Solstice
+#                                   (no -march=native, no AVX-512: one image for both machines)
+#   USE_LTO=0                       1 adds -flto=auto (measured: no gain, so off; README-avx2.md)
+#
+# Running, with OpenMP pinned to one thread per physical core:
+#   docker run --rm -v "$PWD:/work" -w /work \
+#       -e OMP_PLACES=cores -e OMP_PROC_BIND=spread \
+#       solstice-noble-avx2 solstice -t 10 -D 0,75 -n 1000000 -R receiver.yaml plant.yaml
+# On a two-socket host, NUMA interleaving (set_mempolicy needs CAP_SYS_NICE
+# under Docker's default seccomp profile):
+#   docker run --cap-add SYS_NICE ... solstice-noble-avx2 numactl --interleave=all solstice -t 24 ...
+#
+# The entry point refuses to start when /proc/cpuinfo lacks avx2 or fma (e.g. a
+# Proxmox VM with the default x86-64-v2-AES CPU type) instead of crashing on an
+# illegal instruction; SOLSTICE_SKIP_CPU_CHECK=1 disables the check.
+FROM ubuntu:24.04 AS build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        autoconf automake build-essential ca-certificates cmake curl git \
+        libtool m4 mandoc pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG JOBS=4
+# jdpipe/libyaml, binary-search-anchors. Embed it in Solstice so an installed
+# distribution copy of LibYAML cannot replace the tested loader at runtime.
+ARG LIBYAML_COMMIT=a6cc7b5b32aebeb6730c54dfd027b27d34700443
+WORKDIR /build/libyaml
+RUN git init . \
+    && git fetch --depth 1 https://github.com/jdpipe/libyaml.git "${LIBYAML_COMMIT}" \
+    && git checkout --detach FETCH_HEAD \
+    && ./bootstrap \
+    && ./configure --prefix=/opt/solstice-yaml --disable-shared --enable-static --with-pic \
+    && make -j"${JOBS}" \
+    && make check \
+    && make install
+
+# Use Star-Build for the release dependencies, including Embree 4 and TBB.
+ARG STAR_BUILD_COMMIT=583cb3f9e03d9c4ae97c81b9093a5294d73d8642
+ARG SOLSTICE_VERSION=0.11
+WORKDIR /build/star-build
+RUN git init . \
+    && git fetch --depth 1 https://gitlab.com/meso-star/star-build.git "${STAR_BUILD_COMMIT}" \
+    && git checkout --detach FETCH_HEAD
+COPY configure-forks.sh /build/configure-forks.sh
+RUN sh /build/configure-forks.sh
+
+# Compile oneTBB and Embree from source (EMBREE_BINDIST=0) with AVX2 kernels.
+# They get a layer of their own so that changing CPU_FLAGS or USE_LTO does not
+# rebuild them; Embree keeps its own per-ISA flags and run-time dispatch.
+ARG EMBREE_ISA=AVX2
+COPY configure-avx2.sh /build/configure-avx2.sh
+RUN EMBREE_ISA="${EMBREE_ISA}" sh /build/configure-avx2.sh \
+    && make -j"${JOBS}" BUILD=src/sci-libs/embree_4.4.0.sh \
+        PREFIX=/usr/local BUILD_TYPE=RELEASE install \
+    && ldconfig \
+    && grep -qx "EMBREE_MAX_ISA:STRING=${EMBREE_ISA}" cache/embree/v4.4.0/build/CMakeCache.txt \
+    && case "${EMBREE_ISA}" in \
+        SSE2) ;; \
+        *) isa=$(echo "${EMBREE_ISA}" | tr 'A-Z' 'a-z' | tr -d .) \
+           && ls -l "cache/embree/v4.4.0/build/libembree_${isa}.a" ;; \
+       esac
+COPY embree-info.c /build/embree-info.c
+RUN cc -O2 -o /build/embree-info /build/embree-info.c \
+        -I/usr/local/include -L/usr/local/lib -lembree4 \
+    && /build/embree-info
+
+# Star libraries, Solstice and its tools with CPU_FLAGS: star-make.sh overrides
+# CFLAGS_RELEASE, CXXFLAGS_RELEASE and LDFLAGS_RELEASE of every Star project.
+ARG CPU_FLAGS="-O3 -march=x86-64-v3"
+ARG USE_LTO=0
+COPY star-make.sh verify-flags.sh /build/
+ENV PKG_CONFIG_PATH=/opt/solstice-yaml/lib/pkgconfig
+RUN test "$(pkg-config --variable=prefix yaml-0.1)" = /opt/solstice-yaml \
+    && CPU_FLAGS="${CPU_FLAGS}" USE_LTO="${USE_LTO}" sh /build/star-make.sh -j"${JOBS}" \
+        BUILD="src/rad-apps/solstice_${SOLSTICE_VERSION}.sh" \
+        PREFIX=/usr/local BUILD_TYPE=RELEASE install \
+    && ldconfig \
+    && CPU_FLAGS="${CPU_FLAGS}" USE_LTO="${USE_LTO}" sh /build/verify-flags.sh /usr/local \
+    && for f in /usr/local/bin/solstice /usr/local/lib/libs3d.so; do \
+        ldd "$f" | grep -E 'libembree4|libtbb' \
+        && ldd "$f" | grep -q 'libembree4\.so\.4 => /usr/local/lib/' \
+        && ldd "$f" | grep -q 'libtbb\.so\.12 => /usr/local/lib/' \
+        && ! ldd "$f" | grep -E 'libembree4|libtbb' | grep -v -q ' => /usr/local/lib/' \
+        || exit 1; \
+       done \
+    && solstice --version \
+    && cd cache/solstice/* \
+    && solstice -t 1 -D 0,75 -n 1000 \
+        -R yaml/test01_receiver.yaml \
+        yaml/test01.yaml > /dev/null
+
+# Upstream's test executables also need the private dependencies of its
+# internal static parser, receiver and solver-core archives. The tests are
+# compiled with the same flags as the libraries they exercise.
+#
+# ssol sizes its thread pool with omp_get_num_procs(), which follows the CPU
+# affinity and ignores OMP_NUM_THREADS. taskset gives the two-thread runs
+# Dockerfile-noble asks for: test_solstice_simulation_time compares runs whose
+# standard error is only rounding residue (about 1e-9, or exactly 0 depending
+# on how the samples are split between threads), and fails on hosts with four
+# or more CPUs whatever the compiler flags or Embree build.
+RUN export CPU_FLAGS="${CPU_FLAGS}" USE_LTO="${USE_LTO}" \
+    && cpus=$(for i in $(seq 0 $(($(getconf _NPROCESSORS_CONF) - 1))); do \
+            taskset -c "$i" true 2>/dev/null && echo "$i"; \
+        done | head -n 2 | paste -sd, -) \
+    && echo "ssol and solstice tests on CPUs ${cpus}" \
+    && OMP_NUM_THREADS=2 taskset -c "${cpus}" sh /build/star-make.sh -C cache/ssol/* -j"${JOBS}" test \
+    && sh /build/star-make.sh -C cache/sanim/* -j"${JOBS}" test \
+    && OMP_NUM_THREADS=2 taskset -c "${cpus}" sh /build/star-make.sh -C cache/solstice/* \
+        -j"${JOBS}" PCFLAGS=--static test
+
+# Retain the archive layout used by the existing --strip-components=3 installer.
+RUN name="solstice-${SOLSTICE_VERSION}-$(uname -m)-noble-avx2" \
+    && install -Dm644 /build/libyaml/License /usr/local/share/doc/libyaml/License \
+    && mkdir -p "/out/${name}/usr" \
+    && cp -a /usr/local "/out/${name}/usr/" \
+    && tar -C /out -czf "/out/${name}.tar.gz" "${name}"
+
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 numactl \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /home/john
+COPY avx2-entrypoint.sh /usr/local/bin/solstice-avx2-entrypoint
+COPY --from=build /out/solstice-*.tar.gz ./
+COPY --from=build /build/embree-info /usr/local/bin/embree-info
+RUN chmod 755 /usr/local/bin/solstice-avx2-entrypoint \
+    && tar -xzf solstice-*.tar.gz --strip-components=1 -C / \
+    && ldconfig \
+    && ldd /usr/local/bin/solstice | grep -E 'libembree4|libtbb' \
+    && ldd /usr/local/bin/solstice | grep -q 'libembree4\.so\.4 => /usr/local/lib/' \
+    && ldd /usr/local/bin/solstice | grep -q 'libtbb\.so\.12 => /usr/local/lib/' \
+    && ! ldd /usr/local/bin/solstice | grep -E 'libembree4|libtbb' | grep -v -q ' => /usr/local/lib/' \
+    && solstice-avx2-entrypoint solstice --version
+ENTRYPOINT ["/usr/local/bin/solstice-avx2-entrypoint"]
+CMD ["bash"]
+
+LABEL description="Solstice on Ubuntu 24.04 for x86-64-v3 (AVX2/FMA) with Embree 4 AVX2 kernels built from source, target-aligned tracking, quadricxy geometry, local ray-origin searches and indexed LibYAML anchor lookup"
