@@ -215,9 +215,22 @@ NUMA.
 - **LTO: no gain** (−3 to −1 %, within noise). The tests pass with LTO, but
   the hot path crosses shared-library boundaries (ssol → s3d → embree) that
   LTO cannot cross. **`USE_LTO=0` by default.**
-- **Numerical results**: identical between the AVX2 images, with or without
-  LTO. They differ from the baseline by about 0.1 σ (FMA and rounding order),
-  which is expected and statistically irrelevant.
+- **Numerical results are statistically equivalent, not bit-identical.**
+  Comparing the Solstice outputs at their printed precision (6 significant
+  digits):
+  - on test01, all four images give identical output;
+  - on the 522-heliostat field, `-O2`, `-O3 -march=x86-64-v3` and LTO give
+    identical output for the same Embree build, so the compiler flags of the
+    Star libraries, FMA contraction included, do not change the printed
+    results;
+  - the AVX Embree (baseline) and the AVX2 Embree differ by about 0.1 σ:
+    the two kernels compute intersections with different rounding, which
+    changes a few paths.
+
+  `-ffp-contract=off` therefore would not bring the results closer to
+  `solstice-noble`; the Embree ISA would (`EMBREE_ISA=AVX`), but even then the
+  Embree binary differs from Meso-Star's. To reproduce a run exactly, keep the
+  same image, the same `-t` and the same `-G istate` file.
 
 ### To measure on your machines
 
