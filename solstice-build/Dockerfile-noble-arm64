@@ -20,6 +20,10 @@
 # intends with OMP_NUM_THREADS=2; see README-arm64.md for why more CPUs make
 # test_ssol_solver3 and test_solstice_simulation_time fail.
 #
+# The image starts through arm64-entrypoint.sh which, with the default
+# CPU_FLAGS, refuses CPUs lacking their features (SOLSTICE_SKIP_CPU_CHECK=1
+# bypasses it).
+#
 # At run time, solstice -t N starts N OpenMP threads (libgomp). On chips mixing
 # performance and efficiency cores, set -t / OMP_NUM_THREADS to the number of CPUs
 # given to Docker and keep OMP_PROC_BIND=false (the default): see README-arm64.md.
@@ -120,9 +124,25 @@ FROM --platform=linux/arm64 ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /home/john
+COPY arm64-entrypoint.sh /usr/local/bin/solstice-arm64-entrypoint
 COPY --from=build /out/solstice-*.tar.gz ./
-RUN tar -xzf solstice-*.tar.gz --strip-components=1 -C / \
+# CPU features the entry point requires with the default CPU_FLAGS:
+# fphp/asimdhp (+fp16) and asimddp (+dotprod), atomics and asimdrdm (Armv8.1),
+# jscvt, fcma and lrcpc (Armv8.3), ilrcpc and flagm (Armv8.4). Other CPU_FLAGS
+# get no list, hence no check.
+ARG CPU_FLAGS="-march=armv8.4-a+fp16+dotprod"
+RUN chmod 755 /usr/local/bin/solstice-arm64-entrypoint \
+    && if [ "${CPU_FLAGS}" = "-march=armv8.4-a+fp16+dotprod" ]; then \
+            install -d /usr/local/share/solstice-arm64 \
+            && echo "fphp asimdhp asimddp atomics asimdrdm jscvt fcma lrcpc ilrcpc flagm" \
+                > /usr/local/share/solstice-arm64/cpu-features; \
+        else \
+            echo "CPU_FLAGS=${CPU_FLAGS}: no CPU check at start-up"; \
+        fi \
+    && tar -xzf solstice-*.tar.gz --strip-components=1 -C / \
     && ldconfig \
-    && solstice --version
+    && solstice-arm64-entrypoint solstice --version
+ENTRYPOINT ["/usr/local/bin/solstice-arm64-entrypoint"]
+CMD ["bash"]
 
 LABEL description="Solstice on Ubuntu 24.04 with target-aligned tracking, quadricxy geometry, local ray-origin searches and indexed LibYAML anchor lookup"
