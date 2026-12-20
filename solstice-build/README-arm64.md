@@ -129,50 +129,57 @@ and `PREFIX`.
 
 ### Tests (ssol, sanim, solstice)
 
-The original Dockerfile's tests are kept unchanged. Results on emulated arm64,
-compared with the same stack built natively on amd64:
+The original Dockerfile's tests are all kept and blocking. They run with
+`OMP_NUM_THREADS=2` as in `Dockerfile-noble`, and also under
+`taskset` on the first two usable CPUs (the same block as
+`Dockerfile-noble-avx2`). ssol sizes its thread pool with `omp_get_num_procs()`,
+which follows the CPU affinity and **ignores `OMP_NUM_THREADS`**. Without
+`taskset`, the tests therefore use every CPU of the build machine.
 
-| Suite | arm64 | amd64 (same sources) |
-|-------|-------|----------------------|
-| ssol (29 tests) | 28 pass, **`test_ssol_solver3` fails** | 29 pass |
-| sanim | pass | pass |
-| solstice (41 tests) | 36 pass, **`test_solstice_simulation_time_test01..05` fail** | **same 5 failures** |
+| Suite | arm64, 2 CPUs | amd64, 2 CPUs | arm64, 4 CPUs | amd64, 4 CPUs |
+|-------|---------------|---------------|---------------|---------------|
+| ssol (29 tests) | pass | pass | **`test_ssol_solver3` fails** | pass |
+| sanim | pass | pass | pass | pass |
+| solstice (41 tests) | pass | pass | **`simulation_time_test01..05` fail** | **same 5 failures** |
 
-* `test_solstice_simulation_time_test01..05`: an **existing defect, also present
-  on amd64**, at the fork's pinned commit.
-  - The test compares a simulation run with `-L lat,lon -T date` against one
-    run with `-D az,el`, whose angles are rewritten with 6 significant digits
-    (`%g`).
-  - The sun direction then differs by about 1e-6 (0.431194 vs 0.431195) while
-    the standard error is about 1e-9, so the 2σ intervals no longer overlap.
-  - Values are identical on arm64 and amd64.
-* `test_ssol_solver3`: aarch64 only.
-  - The test checks the estimated standard error with an absolute tolerance of
-    10 (`eq_eps(SE, std, 10)`).
-  - arm64 gets `2531.44 ± 188.36` (expected 2828 ± 199); amd64 gets
-    `2842.57 ± 199.49`.
-  - With the same Threefry seed, the two platforms produce different Monte
-    Carlo samples: 179 hits on the target vs 201, for 200 ± 14 expected. Both
-    are statistically valid. But the standard deviation of the standard error
-    at N = 20,000 is about 7, so a tolerance of 10 lets about one sample in six
-    fail.
-  - Verified: the Threefry stream, star-sp sampling and libm functions are
-    bit-identical across the two platforms.
-  - The result does not change with `-O2` (original flags), with
-    `-ffp-contract=off` / `-fsigned-char` on all Star libraries, with Embree
-    NEON, NEON2X or without FMA, nor with 1, 2 or 4 threads.
-  - So the divergence comes from an architecture-specific floating-point
-    computation upstream of the generator. Most likely cause, not proven: the
-    approximate reciprocals in Embree's intersectors (`rcpps` on x86, `FRECPE`
-    on NEON), or Clipper2 as built by CMake. A one-ulp difference on a single
-    ray is enough to shift the consumption of random numbers, and hence the
-    whole sample.
+(arm64 emulated with qemu, amd64 native, same sources and pinned commits.)
 
-**Consequence: as it stands, the Dockerfile's test step fails**: on arm64
-because of these 6 tests, and on amd64 because of the 5 `simulation_time` tests
-in the configuration reproduced here. As required, no test was removed, relaxed
-or made non-blocking. What to do next (fix the tests in the jdpipe forks or
-accept these known failures) remains to be decided.
+Why more CPUs break these tests:
+
+* The Monte Carlo samples are split between threads, each with its own random
+  stream. Changing the number of threads changes the samples, and so the
+  estimate, while keeping it statistically valid.
+* `test_ssol_solver3` checks the estimated standard error against a reference
+  with an absolute tolerance of 10 (`eq_eps(SE, std, 10)`), the reference being
+  2828 ± 199. On arm64:
+
+  | CPUs | Result |
+  |------|--------|
+  | 1 | 2786 ± 197.51 (pass) |
+  | 2 | 2786 ± 197.51 (pass) |
+  | 3 | 2644.58 ± 192.49 (fail) |
+  | 4 | 2531.44 ± 188.36 (fail) |
+
+  The standard deviation of the standard error at N = 20,000 is about 7, so a
+  tolerance of 10 lets a fair share of valid sample splits fail.
+* `test_solstice_simulation_time_test01..05` compares a run with
+  `-L lat,lon -T date` against one with `-D az,el`. Their standard error is
+  only rounding residue (about 1e-9, or exactly 0 depending on how the samples
+  are split), so the 2σ intervals stop overlapping with four or more CPUs,
+  whatever the compiler flags or Embree build.
+
+**arm64 and amd64 do not give identical numbers.** The Threefry stream, star-sp
+sampling and libm functions are bit-identical on both platforms (checked with a
+probe program), but for the same seed and CPU count the two platforms end up
+with different samples (for example 179 hits on the `test_ssol_solver3` target
+on arm64 vs 201 on amd64, for 200 ± 14 expected). The divergence comes from a
+floating-point computation upstream of the generator. Likely, not proven: the
+approximate reciprocals in Embree's intersectors (`rcpps` on x86, `FRECPE` on
+NEON), or Clipper2. A one-ulp difference on one ray shifts the consumption of
+random numbers, and so the whole sample. Results are **statistically
+equivalent, not bit-identical**, between architectures, and between runs with
+different CPU counts on the same architecture. Compare them with their
+standard errors, not digit by digit.
 
 ### Not applied: `long double` in star-sp
 
@@ -183,6 +190,25 @@ exact (multiplication by 2^64); only the cost differs. A source patch (`double`
 instead of `long double`) could speed up every random draw. It is not applied,
 because it could not be measured on real hardware and because it would patch
 source code rather than configuration.
+
+## CPU check at start-up
+
+The runtime image starts through `arm64-entrypoint.sh`. With the default
+`CPU_FLAGS`, it reads the `Features` line of `/proc/cpuinfo` and refuses to run (exit code 132, with a
+message) on a CPU lacking what the default `CPU_FLAGS` uses: `fphp`,
+`asimdhp`, `asimddp`, `atomics`, `asimdrdm`, `jscvt`, `fcma`, `lrcpc`,
+`ilrcpc` and `flagm`. Without it, such a CPU would stop on "Illegal
+instruction" at some point during a run.
+
+* Supported: Apple M1 and later, AWS Graviton3/4, Arm Neoverse V1/V2/N2
+  (including GitHub `ubuntu-24.04-arm` runners).
+* Not supported by the default build: Neoverse N1 (AWS Graviton2, Ampere Altra),
+  Cortex-A76 (Raspberry Pi 5) and older. Rebuild with
+  `--build-arg CPU_FLAGS="-march=armv8.2-a+fp16+dotprod"` for them.
+* An image built with other `CPU_FLAGS` has no feature list and starts
+  without the check.
+* `SOLSTICE_SKIP_CPU_CHECK=1` bypasses the check, e.g. to copy the archive out
+  of the image on an unsupported machine.
 
 ## Recommended Docker Desktop settings (Mac)
 
