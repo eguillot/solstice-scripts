@@ -16,7 +16,9 @@
 #                   -mcpu=apple-m1 is refused because GCC 13 does not know it.
 #   USE_LTO=0       1 adds -flto=auto to the Star libraries (each library separately).
 #
-# Known test failures at the pinned commits (tests are not disabled): see README-arm64.md.
+# The ssol and solstice tests run on two CPUs (taskset), as Dockerfile-noble
+# intends with OMP_NUM_THREADS=2; see README-arm64.md for why more CPUs make
+# test_ssol_solver3 and test_solstice_simulation_time fail.
 #
 # At run time, solstice -t N starts N OpenMP threads (libgomp). On chips mixing
 # performance and efficiency cores, set -t / OMP_NUM_THREADS to the number of CPUs
@@ -88,9 +90,19 @@ RUN test "$(pkg-config --variable=prefix yaml-0.1)" = /opt/solstice-yaml \
 
 # Upstream's test executables also need the private dependencies of its
 # internal static parser, receiver and solver-core archives.
-RUN OMP_NUM_THREADS=2 make -C cache/ssol/* -j"${JOBS}" test \
+# ssol sizes its thread pool with omp_get_num_procs(), which follows the CPU
+# affinity and ignores OMP_NUM_THREADS. taskset gives the two-thread runs
+# Dockerfile-noble asks for. The split of the samples between threads changes
+# with the CPU count, and some tests only hold for some splits:
+# test_ssol_solver3 fails on 3 and 4 CPUs on arm64, and
+# test_solstice_simulation_time on 4 CPUs on arm64 and amd64.
+RUN cpus=$(for i in $(seq 0 $(($(getconf _NPROCESSORS_CONF) - 1))); do \
+            taskset -c "$i" true 2>/dev/null && echo "$i"; \
+        done | head -n 2 | paste -sd, -) \
+    && echo "ssol and solstice tests on CPUs ${cpus}" \
+    && OMP_NUM_THREADS=2 taskset -c "${cpus}" make -C cache/ssol/* -j"${JOBS}" test \
     && make -C cache/sanim/* -j"${JOBS}" test \
-    && OMP_NUM_THREADS=2 make -C cache/solstice/* \
+    && OMP_NUM_THREADS=2 taskset -c "${cpus}" make -C cache/solstice/* \
         -j"${JOBS}" PCFLAGS=--static test
 
 # Fail if anything is not AArch64, if Embree lacks the requested ISA or if the
