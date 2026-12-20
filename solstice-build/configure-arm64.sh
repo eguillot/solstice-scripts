@@ -183,7 +183,13 @@ verify() {
     if find cache -iname '*gnu_linux64*' | grep .; then
         die "an x86-64 binary package was fetched"
     fi
-    if find "$p" -type f -exec file {} + | grep -E 'x86-64|80386'; then
+    # file -b prints the type alone, so a file name cannot match.
+    x86=$(find "$p" -type f -exec sh -c '
+        for f; do
+            if file -b "$f" | grep -qE "x86-64|80386"; then echo "$f"; fi
+        done' sh {} +)
+    if [ -n "$x86" ]; then
+        echo "$x86" >&2
         die "x86 binaries found under $p"
     fi
 
