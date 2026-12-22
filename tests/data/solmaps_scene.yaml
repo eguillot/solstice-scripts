@@ -1,0 +1,29 @@
+- sun: {dni: 1000, pillbox: {half_angle: 0.27}}
+- material: &mirror
+    mirror: {reflectivity: 0.9, slope_error: 0.002}
+- material: &black
+    matte: {reflectivity: 0.05}
+- entity:
+    name: heliostat
+    primary: 1
+    transform: {translation: [0, 0, 0], rotation: [0, 0, 0]}
+    geometry:
+      - material: *mirror
+        plane:
+          clip: [{operation: AND, vertices: [[-3,-3],[-3,3],[3,3],[3,-3]]}]
+- entity:
+    name: flat
+    primary: 0
+    transform: {translation: [-5.3, 0, 30], rotation: [0, 0, 0]}
+    geometry:
+      - material: *black
+        plane:
+          slices: 20
+          clip: [{operation: AND, vertices: [[-3,-3.5],[-3,3.5],[3,3.5],[3,-3.5]]}]
+- entity:
+    name: tube
+    primary: 0
+    transform: {translation: [-4.5, 0, 20], rotation: [90, 0, 0]}
+    geometry:
+      - material: *black
+        cylinder: {height: 4, radius: 1.5, slices: 48, stacks: 12}
