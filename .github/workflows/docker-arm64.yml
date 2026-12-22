@@ -1,0 +1,73 @@
+# Build solstice-build/Dockerfile-noble-arm64 natively on a GitHub ARM runner,
+# time the reference Solstice run and keep the release archive.
+# Manual trigger only.
+
+name: Solstice Docker linux/arm64
+
+on:
+  workflow_dispatch:
+    inputs:
+      embree_isa:
+        description: Embree ISA (NEON2X or NEON)
+        type: choice
+        options: [NEON2X, NEON]
+        default: NEON2X
+      cpu_flags:
+        description: CPU_FLAGS build argument
+        type: string
+        default: -march=armv8.4-a+fp16+dotprod
+      use_lto:
+        description: USE_LTO build argument (0 or 1)
+        type: choice
+        options: ['0', '1']
+        default: '0'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        env:
+          EMBREE_ISA: ${{ inputs.embree_isa }}
+          CPU_FLAGS: ${{ inputs.cpu_flags }}
+          USE_LTO: ${{ inputs.use_lto }}
+        run: |
+          docker build --platform linux/arm64 \
+            --build-arg JOBS="$(nproc)" \
+            --build-arg EMBREE_ISA="$EMBREE_ISA" \
+            --build-arg CPU_FLAGS="$CPU_FLAGS" \
+            --build-arg USE_LTO="$USE_LTO" \
+            --target build -t solstice-arm64-build \
+            -f solstice-build/Dockerfile-noble-arm64 solstice-build
+          docker build --platform linux/arm64 \
+            --build-arg JOBS="$(nproc)" \
+            --build-arg EMBREE_ISA="$EMBREE_ISA" \
+            --build-arg CPU_FLAGS="$CPU_FLAGS" \
+            --build-arg USE_LTO="$USE_LTO" \
+            -t solstice-noble-arm64 \
+            -f solstice-build/Dockerfile-noble-arm64 solstice-build
+
+      - name: Benchmark (median of 3)
+        run: |
+          docker run --rm -e N="$(nproc)" solstice-arm64-build sh -c '
+            cd /build/star-build/cache/solstice/*
+            for i in 1 2 3; do
+              s=$(date +%s.%N)
+              OMP_NUM_THREADS=$N solstice -t "$N" -D 0,75 -n 1000000 \
+                -R yaml/test01_receiver.yaml yaml/test01.yaml > /dev/null
+              e=$(date +%s.%N)
+              awk "BEGIN { printf \"%.2f\\n\", $e - $s }"
+            done | sort -n | tee /dev/stderr | sed -n 2p | sed "s/^/median seconds: /"
+          ' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Extract archive
+        run: |
+          docker run --rm -v "$PWD:/host" solstice-noble-arm64 sh -c 'cp solstice-*.tar.gz /host/'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solstice-aarch64-noble-${{ inputs.embree_isa }}
+          path: solstice-*.tar.gz
