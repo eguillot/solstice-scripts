@@ -19,31 +19,38 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        sys: [ MINGW64 ]
+        sys: [ UCRT64 ]
     defaults:
       run:
         shell: msys2 {0}
 
     env:
       PYTEST_ADDOPTS: --color=yes
+      # MSYS2's Python is marked externally managed (PEP 668); uncertainties
+      # and solsticepy itself are not MSYS2 packages, so pip installs them.
+      PIP_BREAK_SYSTEM_PACKAGES: 1
 
     steps:
+    # MSYS2 no longer builds scipy and matplotlib for MINGW64: use UCRT64.
     - uses: msys2/setup-msys2@v2
       with:
+        msystem: UCRT64
         update: true
         install: >-
-          mingw-w64-x86_64-python
-          mingw-w64-x86_64-python-pip
-          mingw-w64-x86_64-python-numpy
-          mingw-w64-x86_64-python-scipy
-          mingw-w64-x86_64-python-matplotlib
+          mingw-w64-ucrt-x86_64-python
+          mingw-w64-ucrt-x86_64-python-pip
+          mingw-w64-ucrt-x86_64-python-numpy
+          mingw-w64-ucrt-x86_64-python-scipy
+          mingw-w64-ucrt-x86_64-python-matplotlib
+          mingw-w64-ucrt-x86_64-python-colorama
+          mingw-w64-ucrt-x86_64-python-pytest
 
     - uses: actions/checkout@v2
 
     - name: Install Python dependencies
       run: |
         echo "WHICH PYTHON =" `which python`
-        python3 -m pip install uncertainties colorama pytest
+        python3 -m pip install uncertainties
 
 
     - name: Install solsticepy
